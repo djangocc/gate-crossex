@@ -529,3 +529,37 @@ describe('Gate APIv4 signing', () => {
     ]);
   });
 });
+
+describe('CrossEx contract index prices', () => {
+  it('keeps a ticker cooldown out of the account request queue', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => String(url).includes('/market/tickers')
+      ? new Response('{}', { status: 429, headers: { 'Retry-After': '30' } })
+      : new Response('[]'));
+    const client = new GateCrossExClient(fetchMock as typeof fetch);
+    const credentials = { apiKey: 'test-api-key', apiSecret: 'test-secret' };
+    await expect(client.queryMarketTickers(credentials, ['GATE_FUTURE_BTC_USDT'])).rejects.toMatchObject({ statusCode: 429 });
+    await expect(client.querySpotAccounts(credentials)).resolves.toEqual([]);
+  });
+
+  it('signs a narrowly scoped read and limits ticker queries', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toBe('https://api.gateio.ws/api/v4/crossex/market/tickers?symbols=ASTER_FUTURE_BTC_USDT');
+      expect(init?.method).toBe('GET');
+      expect(init?.body).toBeUndefined();
+      const headers = new Headers(init?.headers);
+      expect(headers.get('KEY')).toBe('test-api-key');
+      expect(headers.get('SIGN')).toMatch(/^[a-f0-9]{128}$/);
+      expect(headers.get('X-Gate-Channel-Id')).toBeNull();
+      return new Response(JSON.stringify([{ symbol: 'ASTER_FUTURE_BTC_USDT', index_price: '82500.12', timestamp: '1792650000000' }]));
+    });
+    const client = new GateCrossExClient(fetchMock as typeof fetch, () => 1_790_000_000_000, undefined, 0);
+    const credentials = { apiKey: 'test-api-key', apiSecret: 'test-secret' };
+    expect(await client.queryMarketTickers(credentials, ['ASTER_FUTURE_BTC_USDT'])).toEqual([
+      { symbol: 'ASTER_FUTURE_BTC_USDT', index_price: '82500.12', timestamp: '1792650000000' },
+    ]);
+    await expect(client.queryMarketTickers(credentials, ['GATE_FUTURE_BTC_USDT'])).rejects.toMatchObject({ statusCode: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await expect(client.queryMarketTickers(credentials, ['../accounts'])).rejects.toMatchObject({ label: 'INVALID_MARKET_TICKER_SYMBOLS' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

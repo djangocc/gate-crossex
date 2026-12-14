@@ -2287,3 +2287,10 @@ html[data-theme='light'] .activity-message button { border-color: #cbd6de; color
 .twap-message { margin: 12px 18px; color: var(--text); font-size: var(--text-small); }
 @media (max-width: 900px) { .twap-layout { grid-template-columns: 1fr; } }
 @media (max-width: 540px) { .twap-fields { grid-template-columns: 1fr; } }
+
+.index-price-readout { display: flex; align-items: baseline; gap: 6px; margin-top: 4px; white-space: nowrap; font-size: var(--text-small); color: #93a2b6; }
+.index-price-readout b { font-weight: 600; color: #ccd6e2; font-variant-numeric: tabular-nums; }
+.index-price-readout small { font-size: var(--text-caption); color: #e7b660; }
+html[data-theme='light'] .index-price-readout { color: #596879; }
+html[data-theme='light'] .index-price-readout b { color: #33414e; }
+html[data-theme='light'] .index-price-readout small { color: #906016; }

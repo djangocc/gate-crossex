@@ -6,6 +6,15 @@ afterEach(() => {
 });
 
 describe('local API request coordination', () => {
+  it('does not block other actions when the index ticker is rate limited', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('{}', { status: 429, headers: { 'Retry-After': '30' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ mode: 'readonly' })));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.indexPrice('GATE_FUTURE_BTC_USDT')).rejects.toMatchObject({ status: 429 });
+    await expect(api.setTradingMode('readonly', true)).resolves.toMatchObject({ mode: 'readonly' });
+  });
+
   it('coalesces concurrent reads of the same execution snapshot', async () => {
     let release: ((response: Response) => void) | undefined;
     const response = new Promise<Response>((resolve) => { release = resolve; });

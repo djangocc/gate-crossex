@@ -23,6 +23,7 @@ import {
   UserPreferencesSchema,
   type UserPreferencesResponse,
   type UnresolvedOrder,
+  type IndexPriceResponse,
 } from '@gate-crossex/shared-types';
 import type {
   BorosStrategiesResponse,
@@ -723,6 +724,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         .sort((left, right) => left.symbol.localeCompare(right.symbol));
       const fetchedAt = new Date().toISOString();
       replaceInstrumentCatalog(database, items, fetchedAt);
+      derivedCatalog = null;
       return { items, fetchedAt };
     })().finally(() => { instrumentFetchInFlight = null; });
     return instrumentFetchInFlight;
@@ -745,6 +747,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return pending;
   };
   const publicSnapshotFetches = new Map<string, Promise<PublicMarketSnapshotResponse['snapshot']>>();
+  const indexPrices = new Map<string, IndexPriceResponse>();
+  const indexPriceFetches = new Map<string, Promise<void>>();
   const fetchPublicSnapshot = (symbol: string) => {
     const existing = publicSnapshotFetches.get(symbol);
     if (existing) return existing;
@@ -1446,6 +1450,72 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   app.get('/api/trading/snapshot', async () => tradingRuntime.snapshot());
+
+  app.get('/api/markets/:symbol/index-price', {
+    config: { rateLimit: { max: 90, timeWindow: '1 minute' } },
+    preHandler: async (request, reply) => {
+      if (request.headers['x-gct-read-intent'] !== 'index-price') return reply.code(403).send({ error: 'missing_read_intent' });
+    },
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store, max-age=0');
+    const parsed = z.object({ symbol: z.string().regex(CROSSEX_FUTURE_SYMBOL) }).safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_index_price_symbol' });
+    const { symbol } = parsed.data;
+    // Reuse the catalog built for the trading page instead of scanning SQLite on every poll.
+    const catalog = derivedCatalog ?? derivedMarketCatalog();
+    if (!marketHub.market(symbol) && !catalog?.liveSymbols.has(symbol)) {
+      return reply.code(404).send({ error: 'unknown_market_symbol' });
+    }
+    if (!crossExGateway.queryMarketTickers) return reply.code(503).send({ error: 'index_price_unavailable' });
+    const match = CROSSEX_FUTURE_SYMBOL.exec(symbol)!;
+    const asset = canonicalMarketAsset(match[1]!, 'FUTURE', match[2]!);
+    const result = (snapshot: IndexPriceResponse, unavailable = false): IndexPriceResponse => {
+      const age = Date.now() - Date.parse(snapshot.sourceTimestamp);
+      return { ...snapshot, cacheStatus: unavailable || age > 15_000 || age < -5_000 ? 'stale' : 'fresh', upstreamStatus: unavailable ? 'unavailable' : 'healthy' };
+    };
+    try {
+      // This read works while trading is locked. Credentials stay inside the Gate adapter.
+      const credentials = await credentialVault.get(DEFAULT_CREDENTIAL_PROFILE);
+      if (!credentials) return reply.code(409).send({ error: 'credential_not_configured' });
+      const cached = indexPrices.get(symbol);
+      if (cached && Date.now() - Date.parse(cached.fetchedAt) < 2_000) return result(cached);
+      let pending = indexPriceFetches.get(asset);
+      if (!pending) {
+        // Fetch the same asset's venue prices together so switching venues and multiple tabs
+        // share the 1 request/s CrossEx allowance without substituting another venue's index.
+        const markets = catalog?.assets.get(asset) ?? [];
+        const symbols = [...new Set([symbol, ...markets.map((entry) => entry.symbol)])];
+        pending = (async () => {
+          const rows = await crossExGateway.queryMarketTickers!(credentials, symbols);
+          const fetchedAt = new Date().toISOString();
+          for (const row of rows) {
+            if (!symbols.includes(row.symbol) || !row.index_price || !/^\d+(?:\.\d+)?$/.test(row.index_price)
+              || !Number.isFinite(Number(row.index_price)) || Number(row.index_price) <= 0) continue;
+            const parts = CROSSEX_FUTURE_SYMBOL.exec(row.symbol);
+            const timestamp = Number(row.timestamp);
+            if (!parts || !/^\d{13}$/.test(row.timestamp)) continue;
+            indexPrices.delete(row.symbol);
+            indexPrices.set(row.symbol, {
+              symbol: row.symbol, venue: parts[1]!, quote: parts[3]!, indexPrice: row.index_price,
+              sourceTimestamp: new Date(timestamp).toISOString(), fetchedAt, source: 'gate_crossex_rest',
+              cacheStatus: 'fresh', upstreamStatus: 'healthy',
+            });
+          }
+          while (indexPrices.size > 500) indexPrices.delete(indexPrices.keys().next().value!);
+        })().finally(() => { indexPriceFetches.delete(asset); });
+        indexPriceFetches.set(asset, pending);
+      }
+      await pending;
+      const snapshot = indexPrices.get(symbol);
+      if (!snapshot) return reply.code(502).send({ error: 'index_price_unavailable' });
+      // A row omitted from a successful response cannot leave its previous value marked fresh.
+      return result(snapshot, Date.now() - Date.parse(snapshot.fetchedAt) >= 2_000);
+    } catch (error) {
+      const cached = indexPrices.get(symbol);
+      if (cached) return result(cached, true);
+      return reply.code(error instanceof GateApiError && error.statusCode === 429 ? 503 : 502).send({ error: 'index_price_unavailable' });
+    }
+  });
 
   app.get('/api/trading/position-mode/:symbol', {
     config: { rateLimit: { max: 60, timeWindow: '1 minute' } },

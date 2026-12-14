@@ -16,6 +16,7 @@ import {
   FundingHistorySeriesResponseSchema,
   FundingOverviewResponseSchema,
   InstrumentsResponseSchema,
+  IndexPriceResponseSchema,
   LeverageResponseSchema,
   LeverageUpdateResponseSchema,
   PositionModeResponseSchema,
@@ -237,6 +238,10 @@ async function requestOnce<T>(
 
   const rawPayload: unknown = await response.json().catch(() => ({ error: 'invalid_backend_response' }));
   const failure = errorPayload(rawPayload);
+  // The index ticker has its own rate limit. Never put order actions on cooldown for it.
+  if (response.status === 429 && new Headers(init?.headers).get('x-gct-read-intent') === 'index-price') {
+    throw new ApiError(429, 'index_price_unavailable');
+  }
   if (response.status === 429) {
     const cooldown = retryAfterMs(response.headers.get('Retry-After'));
     backendCooldownUntil = Math.max(backendCooldownUntil, Date.now() + cooldown);
@@ -288,6 +293,9 @@ export const api = {
   borosStrategies: () => request(BorosStrategiesResponseSchema, '/api/boros/strategies'),
   marketCatalog: () => request(MarketCatalogResponseSchema, '/api/markets/catalog'),
   publicMarketSnapshot: (symbol: string) => request(PublicMarketSnapshotResponseSchema, `/api/crossex/instruments/${encodeURIComponent(symbol)}/market-snapshot`),
+  indexPrice: (symbol: string) => request(IndexPriceResponseSchema, `/api/markets/${encodeURIComponent(symbol)}/index-price`, {
+    headers: { 'x-gct-read-intent': 'index-price' }, signal: AbortSignal.timeout(6_000),
+  }),
   fundingOverview: () => request(FundingOverviewResponseSchema, '/api/markets/funding-overview'),
   fundingHistory: (symbols: string[], durationDays: 1 | 7 | 30) => request(FundingHistoryResponseSchema, '/api/markets/funding-history', {
     method: 'POST',

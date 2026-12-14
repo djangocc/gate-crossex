@@ -20,6 +20,7 @@ import {
   type TradingSnapshot,
   type VenueFeeRate,
 } from './api.js';
+import { IndexPriceReadout } from './index-price-readout.js';
 import { MarketSelect } from './market-select.js';
 import { VenueSelect } from './venue-select.js';
 import { marketSymbol } from './market-symbol.js';
@@ -704,7 +705,10 @@ export function TradingView({ accountProfileId, asset, catalog, onSelectAsset, m
         value={exchangeId}
         onSelect={selectExchange}
       />
-      <div className="headline-price"><strong>{priceText(displayedPrice)}</strong></div>
+      <div className="headline-price">
+        <strong>{priceText(displayedPrice)}</strong>
+        <IndexPriceReadout key={`${symbol}:${accountProfileId ?? ''}`} symbol={symbol} quote={quote} venue={exchange.name} />
+      </div>
       <dl className="market-stats">
         <div><dt>{t('Best bid')}</dt><dd>{priceText(Number(liveMarket?.bidPrice ?? displayedPrice))}</dd></div><div><dt>{t('24h high')}</dt><dd>{priceText(Number(liveMarket?.high24h ?? displayedPrice))}</dd></div><div><dt>{t('24h low')}</dt><dd>{priceText(Number(liveMarket?.low24h ?? displayedPrice))}</dd></div><div><dt>{t('24h volume')}</dt><dd>{liveMarket?.quoteVolume24h ? `$${(Number(liveMarket.quoteVolume24h) / 1_000_000).toFixed(1)}M` : '—'}</dd></div><div><dt>{t('Funding / Interval')}</dt><dd><span className={Number(liveMarket?.fundingRate ?? 0) >= 0 ? 'positive' : 'negative'}>{((Number(liveMarket?.fundingRate ?? 0)) * 100).toFixed(4)}%</span> · <FundingCountdown target={nextFundingAt} /></dd></div>
       </dl>

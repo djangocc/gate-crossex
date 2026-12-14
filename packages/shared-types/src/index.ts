@@ -423,6 +423,19 @@ export const PublicMarketSnapshotResponseSchema = z.object({
 });
 export type PublicMarketSnapshotResponse = z.infer<typeof PublicMarketSnapshotResponseSchema>;
 
+export const IndexPriceResponseSchema = z.object({
+  symbol: z.string(),
+  venue: z.string(),
+  quote: z.string(),
+  indexPrice: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number.isFinite(Number(value)) && Number(value) > 0),
+  sourceTimestamp: z.iso.datetime(),
+  fetchedAt: z.iso.datetime(),
+  source: z.literal('gate_crossex_rest'),
+  cacheStatus: z.enum(['fresh', 'stale']),
+  upstreamStatus: z.enum(['healthy', 'unavailable']),
+});
+export type IndexPriceResponse = z.infer<typeof IndexPriceResponseSchema>;
+
 export const PortfolioBalanceSchema = z.object({
   venue: z.string(), coin: z.string(), balance: z.string(), unrealizedPnl: z.string(),
   equity: z.string(), futuresInitialMargin: z.string(), futuresMaintenanceMargin: z.string(),

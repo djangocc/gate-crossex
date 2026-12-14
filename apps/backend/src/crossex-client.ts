@@ -25,6 +25,11 @@ const TRANSFER_COINS_ENDPOINT = '/crossex/transfers/coin';
 const TRANSFERS_ENDPOINT = '/crossex/transfers';
 const ACCOUNT_BOOK_ENDPOINT = '/crossex/account_book';
 const SPOT_ACCOUNTS_ENDPOINT = '/spot/accounts';
+const MARKET_TICKERS_ENDPOINT = '/crossex/market/tickers';
+const GateMarketTickerSchema = z.object({
+  symbol: z.string(), index_price: z.string().nullish(), timestamp: z.string(),
+});
+export type GateMarketTicker = z.infer<typeof GateMarketTickerSchema>;
 const ADL_ENRICHMENT_BUDGET_MS = 1_500;
 const ADL_ENRICHMENT_REQUEST_TIMEOUT_MS = 1_000;
 const MAX_ADL_ENRICHMENT_SYMBOLS = 20;
@@ -181,6 +186,7 @@ export interface GateCrossExPortfolio {
 }
 
 export interface ReadOnlyCrossExGateway {
+  queryMarketTickers?(credentials: GateCredentials, symbols: string[]): Promise<GateMarketTicker[]>;
   queryAccount(credentials: GateCredentials, exchangeType?: string): Promise<GateCrossExAccount>;
   querySymbols(): Promise<GateCrossExSymbol[]>;
   queryRiskLimits(symbols: string[]): Promise<GateCrossExRiskLimit[]>;
@@ -380,6 +386,11 @@ async function readBoundedResponseText(response: Response, maxBytes: number): Pr
 }
 
 export class GateCrossExClient implements TradingCrossExGateway, PortfolioOperationsCrossExGateway {
+  // The ticker endpoint has an independent 1/s limit. Keep its requests and Retry-After
+  // cooldown out of the queue that handles orders and cancellations.
+  private tickerClient?: GateCrossExClient;
+  private marketTickerReadInFlight = false;
+  private marketTickerNextReadAt = 0;
   private readonly authenticatedRequestQueue: QueuedAuthenticatedRequest[] = [];
   private authenticatedRequestActive = false;
   private authenticatedRequestSequence = 0;
@@ -409,6 +420,26 @@ export class GateCrossExClient implements TradingCrossExGateway, PortfolioOperat
       'GET', SPOT_ACCOUNTS_ENDPOINT, '', '', credentials,
       z.array(GateSpotAccountSchema), 'INVALID_SPOT_ACCOUNTS_RESPONSE', 'normal',
     );
+  }
+
+  async queryMarketTickers(credentials: GateCredentials, symbols: string[]): Promise<GateMarketTicker[]> {
+    if (symbols.length < 1 || symbols.length > 50 || symbols.some((symbol) => !/^[A-Z0-9_]{3,120}$/.test(symbol))) {
+      throw new GateApiError(0, 'INVALID_MARKET_TICKER_SYMBOLS');
+    }
+    const client = this.tickerClient ??= new GateCrossExClient(this.fetchImplementation, this.now, this.baseUrl);
+    if (this.marketTickerReadInFlight || Date.now() < Math.max(this.marketTickerNextReadAt, client.authenticatedCooldownUntil)) {
+      throw new GateApiError(429, 'MARKET_TICKER_RATE_LIMIT', 1_000);
+    }
+    this.marketTickerReadInFlight = true;
+    try {
+      return await client.signedRequest(
+        'GET', MARKET_TICKERS_ENDPOINT, 'symbols=' + symbols.join(','), '',
+        credentials, z.array(GateMarketTickerSchema), 'INVALID_MARKET_TICKERS_RESPONSE', 'low', 5_000,
+      );
+    } finally {
+      this.marketTickerReadInFlight = false;
+      this.marketTickerNextReadAt = Date.now() + 1_000;
+    }
   }
 
   async queryPositions(credentials: GateCredentials): Promise<GateCrossExPosition[]> {

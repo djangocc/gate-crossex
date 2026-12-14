@@ -4,6 +4,7 @@ export type Language = 'en' | 'zh';
 export type Theme = 'dark' | 'light';
 
 const chinese: Record<string, string> = {
+  'Data delayed': '数据滞后', 'Refreshes every 2 seconds': '约每 2 秒刷新',
   "Timed market execution": "定时拆单",
   "Split opening or reduce-only orders over time": "按时间分批市价开仓或仅减仓",
   "Enter a total quantity and time window. Split market orders run on the server.": "设置总数量和执行时长，由服务器分批提交市价单。",

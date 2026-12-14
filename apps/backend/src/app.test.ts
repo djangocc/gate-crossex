@@ -2709,3 +2709,70 @@ describe('local backend', () => {
     expect(await vault.get(DEFAULT_CREDENTIAL_PROFILE)).toBeNull();
   });
 });
+
+describe('selected venue index price', () => {
+  const symbol = 'ASTER_FUTURE_BTC_USDT';
+  const headers = { host: '127.0.0.1:17840', 'x-gct-read-intent': 'index-price' };
+  const path = `/api/markets/${symbol}/index-price`;
+
+  it('requires explicit read intent and credentials while leaving trading locked', async () => {
+    const { app, gateway, vault, tradingSession } = await createTestApp();
+    const query = vi.fn(async () => [{ symbol, index_price: '82500.12', timestamp: String(Date.now()) }]);
+    Object.assign(gateway, { queryMarketTickers: query });
+    expect((await app.inject({ method: 'GET', url: path, headers: { host: headers.host } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: path, headers })).statusCode).toBe(409);
+    await vault.set(DEFAULT_CREDENTIAL_PROFILE, { apiKey: 'index-test-key', apiSecret: 'index-test-secret' });
+    const response = await app.inject({ method: 'GET', url: path, headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ symbol, venue: 'ASTER', quote: 'USDT', indexPrice: '82500.12', cacheStatus: 'fresh', upstreamStatus: 'healthy' });
+    expect(response.headers['cache-control']).toContain('no-store');
+    expect(tradingSession.current).toBe('unset');
+    expect(gateway.createdOrders).toHaveLength(0);
+  });
+
+  it('shares one catalog-asset fetch across venues and concurrent tabs without mixing prices', async () => {
+    const { app, gateway, vault } = await createTestApp();
+    await vault.set(DEFAULT_CREDENTIAL_PROFILE, { apiKey: 'index-test-key', apiSecret: 'index-test-secret' });
+    gateway.extraSymbols = [catalogSymbol(symbol, 'ASTER'), catalogSymbol('GATE_FUTURE_BTC_USDT', 'GATE')];
+    await app.inject({ method: 'GET', url: '/api/markets/catalog', headers });
+    const query = vi.fn(async (_credentials: GateCredentials, symbols: string[]) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(symbols).toContain(symbol);
+      expect(symbols).toContain('GATE_FUTURE_BTC_USDT');
+      return [
+        { symbol, index_price: '82500.12', timestamp: String(Date.now()) },
+        { symbol: 'GATE_FUTURE_BTC_USDT', index_price: '82499.75', timestamp: String(Date.now()) },
+      ];
+    });
+    Object.assign(gateway, { queryMarketTickers: query });
+    const responses = await Promise.all([path, '/api/markets/GATE_FUTURE_BTC_USDT/index-price', path].map((url) => app.inject({ method: 'GET', url, headers })));
+    expect(responses.map((r) => r.json().indexPrice)).toEqual(['82500.12', '82499.75', '82500.12']);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect((await app.inject({ method: 'GET', url: path, headers })).json().indexPrice).toBe('82500.12');
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['', '0', 'NaN', '-2'])('does not substitute another venue or accept invalid index %s', async (index_price) => {
+    const { app, gateway, vault } = await createTestApp();
+    await vault.set(DEFAULT_CREDENTIAL_PROFILE, { apiKey: 'index-test-key', apiSecret: 'index-test-secret' });
+    Object.assign(gateway, { queryMarketTickers: async () => [
+      { symbol: 'GATE_FUTURE_BTC_USDT', index_price: '82500', timestamp: String(Date.now()) },
+      { symbol, index_price, timestamp: String(Date.now()) },
+    ] });
+    expect((await app.inject({ method: 'GET', url: path, headers })).statusCode).toBe(502);
+  });
+
+  it('marks old exchange timestamps and failed refreshes as stale', async () => {
+    const { app, gateway, vault } = await createTestApp();
+    await vault.set(DEFAULT_CREDENTIAL_PROFILE, { apiKey: 'index-test-key', apiSecret: 'index-test-secret' });
+    const query = vi.fn(async () => [{ symbol, index_price: '82500', timestamp: String(Date.now() - 60_000) }]);
+    Object.assign(gateway, { queryMarketTickers: query });
+    expect((await app.inject({ method: 'GET', url: path, headers })).json()).toMatchObject({ cacheStatus: 'stale', upstreamStatus: 'healthy' });
+    const realNow = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(realNow + 3_000);
+    try {
+      query.mockRejectedValueOnce(new GateApiError(503, 'UNAVAILABLE'));
+      expect((await app.inject({ method: 'GET', url: path, headers })).json()).toMatchObject({ indexPrice: '82500', cacheStatus: 'stale', upstreamStatus: 'unavailable' });
+    } finally { clock.mockRestore(); }
+  });
+});

@@ -27,6 +27,8 @@ Manual orders read the current account position mode before submission, includin
 - Public endpoint: `wss://api.gateio.ws/ws/crossex/public`
 - Private endpoint: `wss://api.gateio.ws/ws/crossex`
 
+The selected perpetual's index price is read from authenticated `GET /crossex/market/tickers` and displayed below the last trade. The frontend polls approximately every 2 seconds. The backend batches a catalog asset's venues, shares in-flight reads and a 2-second cache, bounds the cache, and limits this supplemental endpoint to 1 upstream request per second on a separate queue so ticker throttling cannot block orders. The UI hides missing, invalid or delayed prices, including source timestamps older than 15 seconds. CrossEx's public `index_price` WebSocket only accepts MARGIN symbols, so it is not used for perpetual indices. These reads do not unlock trading.
+
 The market hub validates and relays public `ticker`, `funding_rate`, `open_interest`, `order_book_update`, `trade`, and kline channels. Detailed subscriptions are opened only for watched markets and are bounded, batched, and removed when no client needs them.
 
 After authenticated login, the private stream subscribes account-wide to `order`, `usertrades`, `position`, `margin_position`, and `asset`. REST snapshots bootstrap and periodically reconcile the in-memory projection so disconnects or missed pushes do not silently become authoritative.

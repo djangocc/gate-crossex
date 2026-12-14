@@ -18,7 +18,7 @@ test.describe.serial('local trading terminal', () => {
     await expect(page.locator('.nav-more > button')).toContainText('More');
     await expect(page.locator('.nav-more > button')).not.toContainText('更多');
     await expect(page.getByText('Reference data', { exact: true })).toHaveCount(0);
-    await expect(page.locator('.headline-price span')).toHaveCount(0);
+    await expect(page.locator('.index-price-readout')).toContainText('Index price');
 
     const venueTrigger = page.getByRole('button', { name: 'Execution venue: Gate.io' });
     await venueTrigger.click({ position: { x: 8, y: 8 } });
