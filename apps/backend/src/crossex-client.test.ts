@@ -541,7 +541,19 @@ describe('CrossEx contract index prices', () => {
     await expect(client.querySpotAccounts(credentials)).resolves.toEqual([]);
   });
 
-  it('signs a narrowly scoped read and limits ticker queries', async () => {
+  it('spaces concurrent ticker reads without dropping the second asset', async () => {
+    const times: number[] = [];
+    const client = new GateCrossExClient(async () => {
+      times.push(Date.now());
+      return new Response('[]');
+    });
+    const credentials = { apiKey: 'test-api-key', apiSecret: 'test-secret' };
+    await Promise.all(['BTC', 'MOVR'].map((asset) => client.queryMarketTickers(credentials, [`GATE_FUTURE_${asset}_USDT`])));
+    expect(times).toHaveLength(2);
+    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it('signs a narrowly scoped read and validates symbols', async () => {
     const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       expect(String(url)).toBe('https://api.gateio.ws/api/v4/crossex/market/tickers?symbols=ASTER_FUTURE_BTC_USDT');
       expect(init?.method).toBe('GET');
@@ -557,8 +569,6 @@ describe('CrossEx contract index prices', () => {
     expect(await client.queryMarketTickers(credentials, ['ASTER_FUTURE_BTC_USDT'])).toEqual([
       { symbol: 'ASTER_FUTURE_BTC_USDT', index_price: '82500.12', timestamp: '1792650000000' },
     ]);
-    await expect(client.queryMarketTickers(credentials, ['GATE_FUTURE_BTC_USDT'])).rejects.toMatchObject({ statusCode: 429 });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
     await expect(client.queryMarketTickers(credentials, ['../accounts'])).rejects.toMatchObject({ label: 'INVALID_MARKET_TICKER_SYMBOLS' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

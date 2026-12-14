@@ -389,8 +389,6 @@ export class GateCrossExClient implements TradingCrossExGateway, PortfolioOperat
   // The ticker endpoint has an independent 1/s limit. Keep its requests and Retry-After
   // cooldown out of the queue that handles orders and cancellations.
   private tickerClient?: GateCrossExClient;
-  private marketTickerReadInFlight = false;
-  private marketTickerNextReadAt = 0;
   private readonly authenticatedRequestQueue: QueuedAuthenticatedRequest[] = [];
   private authenticatedRequestActive = false;
   private authenticatedRequestSequence = 0;
@@ -426,20 +424,15 @@ export class GateCrossExClient implements TradingCrossExGateway, PortfolioOperat
     if (symbols.length < 1 || symbols.length > 50 || symbols.some((symbol) => !/^[A-Z0-9_]{3,120}$/.test(symbol))) {
       throw new GateApiError(0, 'INVALID_MARKET_TICKER_SYMBOLS');
     }
-    const client = this.tickerClient ??= new GateCrossExClient(this.fetchImplementation, this.now, this.baseUrl);
-    if (this.marketTickerReadInFlight || Date.now() < Math.max(this.marketTickerNextReadAt, client.authenticatedCooldownUntil)) {
+    const client = this.tickerClient ??= new GateCrossExClient(this.fetchImplementation, this.now, this.baseUrl, 1_050);
+    // Allow a short queue for different assets in separate tabs, bounded by the UI read timeout.
+    if (client.authenticatedRequestQueue.length >= 3 || Date.now() < client.authenticatedCooldownUntil) {
       throw new GateApiError(429, 'MARKET_TICKER_RATE_LIMIT', 1_000);
     }
-    this.marketTickerReadInFlight = true;
-    try {
-      return await client.signedRequest(
-        'GET', MARKET_TICKERS_ENDPOINT, 'symbols=' + symbols.join(','), '',
-        credentials, z.array(GateMarketTickerSchema), 'INVALID_MARKET_TICKERS_RESPONSE', 'low', 5_000,
-      );
-    } finally {
-      this.marketTickerReadInFlight = false;
-      this.marketTickerNextReadAt = Date.now() + 1_000;
-    }
+    return client.signedRequest(
+      'GET', MARKET_TICKERS_ENDPOINT, 'symbols=' + symbols.join(','), '',
+      credentials, z.array(GateMarketTickerSchema), 'INVALID_MARKET_TICKERS_RESPONSE', 'low', 2_000,
+    );
   }
 
   async queryPositions(credentials: GateCredentials): Promise<GateCrossExPosition[]> {
